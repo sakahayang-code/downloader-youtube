@@ -1,0 +1,104 @@
+name: Download YouTube video
+
+on:
+  workflow_dispatch:
+    inputs:
+      video_url:
+        description: "URL video YouTube publik yang boleh Anda unduh"
+        required: true
+        type: string
+      output_format:
+        description: "Format hasil"
+        required: true
+        type: choice
+        options:
+          - mp4
+          - avi
+        default: mp4
+      quality:
+        description: "Resolusi maksimum"
+        required: true
+        type: choice
+        options:
+          - "360"
+          - "480"
+          - "720"
+          - "1080"
+        default: "720"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: youtube-download-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  download:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Validate YouTube URL
+        env:
+          VIDEO_URL: ${{ inputs.video_url }}
+        run: |
+          python - <<'PY'
+          import os
+          from urllib.parse import urlparse
+          raw = os.environ["VIDEO_URL"].strip()
+          parsed = urlparse(raw)
+          allowed = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be"}
+          if parsed.scheme != "https" or (parsed.hostname or "").lower() not in allowed:
+              raise SystemExit("URL harus berupa tautan HTTPS YouTube yang valid.")
+          if not parsed.path or parsed.path == "/":
+              raise SystemExit("Tautan video tidak lengkap.")
+          PY
+
+      - name: Install downloader and FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          python -m pip install --upgrade pip yt-dlp
+
+      - name: Download video
+        env:
+          VIDEO_URL: ${{ inputs.video_url }}
+          QUALITY: ${{ inputs.quality }}
+        run: |
+          mkdir -p output
+          yt-dlp \
+            --no-playlist \
+            --no-warnings \
+            --max-filesize 500M \
+            --match-filter "duration <= 1800" \
+            -f "bv*[height<=${QUALITY}]+ba/b[height<=${QUALITY}]/b" \
+            --merge-output-format mp4 \
+            --restrict-filenames \
+            -o "output/%(title).100B-%(id)s.%(ext)s" \
+            "$VIDEO_URL"
+          test -n "$(find output -maxdepth 1 -type f -print -quit)"
+
+      - name: Convert to AVI when requested
+        if: inputs.output_format == 'avi'
+        run: |
+          shopt -s nullglob
+          for file in output/*; do
+            case "$file" in
+              *.mp4|*.mkv|*.webm|*.mov)
+                target="${file%.*}.avi"
+                ffmpeg -hide_banner -loglevel error -i "$file" \
+                  -c:v mpeg4 -q:v 5 -c:a libmp3lame -q:a 4 \
+                  -y "$target"
+                rm -f "$file"
+                ;;
+            esac
+          done
+          test -n "$(find output -maxdepth 1 -type f -name '*.avi' -print -quit)"
+
+      - name: Upload downloadable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: youtube-video-${{ github.run_number }}
+          path: output/*
+          if-no-files-found: error
+          retention-days: 1
