@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: downloader-youtube
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: MAX_DOWNLOAD_MB
+        value: "500"
